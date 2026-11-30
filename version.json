@@ -1,0 +1,71 @@
+{
+  "application": "Task Tracker",
+  "version": "2.1.0",
+  "releaseDate": "2026-11-30",
+  "status": "Published",
+  "lastStableVersion": "2.0.0",
+  "description": "Official versioning, release management, administrator controls, and documented rollback/recovery workflow.",
+  "gitCommit": "HEAD",
+  "releases": [
+    {
+      "version": "2.1.0",
+      "title": "Version and Release Management",
+      "releaseDate": "2026-11-30",
+      "description": "Adds semantic version reporting, a release history page, administrator-only publishing, feature flags, audit logging, and a documented rollback/recovery path. Existing task data is untouched.",
+      "features": [
+        "Current version, deployed commit, and release status shown in the app footer and About page",
+        "Release History page with version notes, status, and last stable version",
+        "Administrator-only release publishing, archiving, and feature flag controls",
+        "Rollback planner with confirmation and audit log"
+      ],
+      "bugFixes": [
+        "Removed the hard-coded v2.0 label from the sidebar and About page",
+        "Server health endpoint now reports the running application version"
+      ],
+      "improvements": [
+        "Centralized version.json is the single source of truth for all packages",
+        "All schema changes are additive and safe for existing databases"
+      ],
+      "status": "Published",
+      "stable": false,
+      "gitTag": "v2.1.0"
+    },
+    {
+      "version": "2.0.0",
+      "title": "Stable v2 Dashboard",
+      "releaseDate": "2026-11-29",
+      "description": "Stable dashboard with task completion, live database statistics, and Render deployment configuration.",
+      "features": [
+        "Add, view, and delete tasks",
+        "Mark tasks as done and undo completion",
+        "Live dashboard statistics and search filters"
+      ],
+      "bugFixes": [
+        "Client dev dependencies are installed during the Render build",
+        "Database SSL configuration is explicit"
+      ],
+      "improvements": [
+        "Express serves the built React client",
+        "Backward-compatible completed column migration"
+      ],
+      "status": "Archived",
+      "stable": true,
+      "gitTag": "v2.0.0"
+    },
+    {
+      "version": "1.0.0",
+      "title": "Initial Task Tracker",
+      "releaseDate": "2026-11-27",
+      "description": "Initial React, Express, and PostgreSQL task tracker with documented deployment steps.",
+      "features": [
+        "Create and list tasks",
+        "Persistent PostgreSQL storage"
+      ],
+      "bugFixes": [],
+      "improvements": [],
+      "status": "Archived",
+      "stable": true,
+      "gitTag": "v1.0.0"
+    }
+  ]
+}
