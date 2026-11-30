@@ -2,11 +2,17 @@
 
 A very small full-stack app used to demonstrate **Web Application Deployment and
 Release Management**: build it locally, push it to GitHub, let Render build and
-run it, then release version 2.0 and (if needed) roll back.
+run it, then publish a semantic version and (if needed) plan a rollback.
 
-The app is deliberately simple. There is no TypeScript, no ORM, no Docker and no
-login. Everything fits in a handful of files so each part can be explained out
-loud during the demo.
+The app is deliberately simple: no TypeScript, no ORM and no Docker. Ordinary
+users do not log in; release administration is gated by a server-configured
+`ADMIN_TOKEN`.
+
+Current version: **2.1.0**. Last stable version: **2.0.0**.
+
+See [VERSIONING.md](VERSIONING.md), [CHANGELOG.md](CHANGELOG.md),
+[RELEASE_NOTES.md](RELEASE_NOTES.md), and [ROLLBACK_GUIDE.md](ROLLBACK_GUIDE.md)
+for the full release workflow.
 
 ---
 
@@ -27,14 +33,15 @@ loud during the demo.
 | --------- | ------ | -------- | --------------------------------------------------------------------- |
 | **1.0.0** | `main` | `v1.0.0` | List tasks, add a task, delete a task                                 |
 | **2.0.0** | `v2`   | `v2.0.0` | Everything in 1.0 **plus** a `done` column, `PATCH /api/tasks/:id`, and a **Mark as done** button that strikes the task through |
+| **2.1.0** | `main` | `v2.1.0` | Version display, release history, admin publishing, feature flags, audit log, and rollback planner |
 
-`main` is the safe, public, version 1 line. Version 2 is developed on the `v2`
-branch and released by merging it to `main` when the class is ready. See
-[V2.md](V2.md) for the migration and rollback notes.
+`main` is the release line in both GitHub repositories. See [VERSIONING.md](VERSIONING.md)
+for bumping versions, publishing releases, and synchronizing the testing and
+production repositories. See [V2.md](V2.md) for the original migration notes.
 
 ```bash
-git branch          # * main, v2
-git tag             # v1.0.0, v2.0.0
+git branch          # main, v2
+git tag             # v1.0.0, v2.0.0, v2.1.0
 ```
 
 ---
@@ -49,16 +56,30 @@ Task-Tracker/
 │   ├── vite.config.js          # Dev proxy: /api -> localhost:3000
 │   └── src/
 │       ├── main.jsx            # Mounts React into index.html
-│       ├── App.jsx             # THE PAGE: list, add, delete
+│       ├── App.jsx             # THE PAGE: list, add, delete, version display
+│       ├── ReleasesPanel.jsx   # Release history and rollback information
+│       ├── AdminPanel.jsx      # Administrator-only controls
 │       └── index.css           # Styles
 ├── server/
-│   └── index.js                # THE BACKEND: API + serves client/dist
-├── .env.example                # Copy to .env (example values only)
+│   ├── index.js                # THE BACKEND: API + serves client/dist
+│   ├── version.js              # Central semver helpers
+│   ├── admin.js                # Admin token guard
+│   └── releases.js             # Release tables, flags, audit, rollback plan
+├── scripts/
+│   ├── build.js                # Render/Vite production build
+│   └── version.js              # Central version bump helper
+├── tests/                      # Node's built-in test runner
+├── version.json                # SINGLE SOURCE OF TRUTH for version + history
+├── .env.example                # Copy to .env (placeholders only)
 ├── .gitignore                  # Excludes node_modules, .env, client/dist
 ├── package.json                # THE SCRIPTS + server dependencies
 ├── README.md                   # This file
 ├── DEMO.md                     # Two intentional deployment errors
 ├── V2.md                       # Version 2.0, migration, rollback
+├── CHANGELOG.md                # Version history of changes
+├── RELEASE_NOTES.md            # Human-readable release notes
+├── VERSIONING.md               # How to bump, publish, and synchronize
+├── ROLLBACK_GUIDE.md           # Git, Render, and database recovery
 └── DEMO-SCRIPT-CHECKLIST.md    # What to click and say, live
 ```
 
@@ -138,12 +159,15 @@ Open <http://localhost:5173>. Vite forwards `/api` requests to Express on port
 This is the same thing Render does:
 
 ```bash
+npm test          # version, migration, permission, release, rollback tests
 npm run build     # installs client deps, creates client/dist
 npm start         # runs node server/index.js on http://localhost:3000
 ```
 
 Open <http://localhost:3000>. There is no Vite server in this mode: Express
-serves the static files in `client/dist` **and** the API.
+serves the static files in `client/dist` **and** the API. Open **Releases** to
+see the current version and history; set `ADMIN_TOKEN` to unlock publishing
+and rollback planning.
 
 ---
 
@@ -155,6 +179,7 @@ serves the static files in `client/dist` **and** the API.
 | `PORT`         | `3000` locally, set by Render                  | No      | Port to listen on. Render sets it automatically; the code falls back to 3000. |
 | `NODE_ENV`     | `production`                                   | No      | Turns SSL on for `pg`. **Check it on Render** (see 6.3). |
 | `DATABASE_SSL` | `true` / `false`                               | No      | Explicit SSL switch. Overrides `NODE_ENV`. Use `true` if `NODE_ENV` is not set on Render. |
+| `ADMIN_TOKEN`  | long random string                             | No      | Enables administrator-only release controls. All admin routes return 503 when missing. Never commit this value. |
 
 Production SSL for `pg` is enabled in `server/index.js` like this:
 
