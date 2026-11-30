@@ -13,6 +13,15 @@ require('dotenv').config();
 const path = require('path');
 const express = require('express');
 const { Pool } = require('pg');
+const { loadVersionConfig, normalizeVersion } = require('./version');
+const { createAdminGuard } = require('./admin');
+const releaseStore = require('./releases');
+
+// One centralized file supplies the version to the API, the UI, and both
+// package manifests. Render injects RENDER_GIT_COMMIT when available.
+const versionConfig = loadVersionConfig(path.join(__dirname, '..', 'version.json'));
+versionConfig.deployedCommit =
+  process.env.RENDER_GIT_COMMIT || versionConfig.gitCommit || null;
 
 // ---------------------------------------------------------------------
 // 1. Stop early if the database address is missing
@@ -117,10 +126,205 @@ function parseCompleted(body) {
 app.get(['/health', '/api/health'], async (req, res) => {
   try {
     await pool.query('SELECT 1');
-    res.json({ status: 'ok', database: 'connected' });
+    res.json({
+      status: 'ok',
+      database: 'connected',
+      version: versionConfig.version,
+    });
   } catch (err) {
     console.error('Health check failed:', err.message);
     res.status(503).json({ status: 'error', database: 'disconnected' });
+  }
+});
+
+// Public version information. This is safe to show to every user.
+app.get(['/api/version', '/version'], (req, res) => {
+  res.json({
+    application: versionConfig.application,
+    version: versionConfig.version,
+    releaseDate: versionConfig.releaseDate,
+    status: versionConfig.status,
+    description: versionConfig.description,
+    lastStableVersion: versionConfig.lastStableVersion,
+    deployedCommit: versionConfig.deployedCommit,
+    adminAvailable: Boolean(process.env.ADMIN_TOKEN),
+    history: (versionConfig.releases || []).map((release) => ({
+      version: release.version,
+      title: release.title,
+      releaseDate: release.releaseDate,
+      status: release.status,
+      stable: Boolean(release.stable),
+      gitTag: release.gitTag,
+    })),
+  });
+});
+
+// Public release history and feature flag state.
+app.get('/api/releases', async (req, res) => {
+  try {
+    const releases = await releaseStore.listReleases(pool);
+    const flags = await releaseStore.publicFlags(pool);
+    res.json({
+      ...releaseStore.summarize(releases, versionConfig),
+      releases,
+      flags,
+    });
+  } catch (err) {
+    console.error('GET /api/releases failed:', err.message);
+    res.status(500).json({ error: 'Could not load releases' });
+  }
+});
+
+app.get('/api/feature-flags', async (req, res) => {
+  try {
+    res.json(await releaseStore.publicFlags(pool));
+  } catch (err) {
+    console.error('GET /api/feature-flags failed:', err.message);
+    res.status(500).json({ error: 'Could not load feature flags' });
+  }
+});
+
+// ---------------------------------------------------------------------
+// Administrator-only release controls.
+// A missing ADMIN_TOKEN disables every route below (fail closed).
+// ---------------------------------------------------------------------
+const requireAdmin = createAdminGuard(() => process.env.ADMIN_TOKEN);
+
+app.post('/api/admin/releases', requireAdmin, async (req, res) => {
+  const { value, error } = releaseStore.validateReleaseInput(req.body);
+  if (error) return res.status(400).json({ error });
+
+  try {
+    if (await releaseStore.getRelease(pool, value.version)) {
+      return res.status(409).json({ error: `Release ${value.version} already exists.` });
+    }
+
+    const release = await releaseStore.createRelease(pool, value);
+    await releaseStore.logAudit(pool, 'release_created', {
+      version: value.version,
+      detail: `Created draft: ${value.title}`,
+    });
+    return res.status(201).json(release);
+  } catch (err) {
+    console.error('POST /api/admin/releases failed:', err.message);
+    return res.status(500).json({ error: 'Could not create release' });
+  }
+});
+
+app.post('/api/admin/releases/:version/publish', requireAdmin, async (req, res) => {
+  try {
+    const release = await releaseStore.getRelease(pool, req.params.version);
+    if (!release) return res.status(404).json({ error: 'Release not found' });
+    if (release.status === 'Archived') {
+      return res.status(400).json({ error: 'Archived releases cannot be republished.' });
+    }
+
+    const updated = await releaseStore.updateReleaseStatus(pool, release.version, 'Published');
+    await releaseStore.logAudit(pool, 'release_published', {
+      version: release.version,
+      detail: `Published release: ${release.title}`,
+    });
+    return res.json(updated);
+  } catch (err) {
+    console.error('POST /api/admin/releases/:version/publish failed:', err.message);
+    return res.status(500).json({ error: 'Could not publish release' });
+  }
+});
+
+app.post('/api/admin/releases/:version/archive', requireAdmin, async (req, res) => {
+  try {
+    const release = await releaseStore.getRelease(pool, req.params.version);
+    if (!release) return res.status(404).json({ error: 'Release not found' });
+
+    const updated = await releaseStore.updateReleaseStatus(pool, release.version, 'Archived');
+    await releaseStore.logAudit(pool, 'release_archived', {
+      version: release.version,
+      detail: `Archived release: ${release.title}`,
+    });
+    return res.json(updated);
+  } catch (err) {
+    console.error('POST /api/admin/releases/:version/archive failed:', err.message);
+    return res.status(500).json({ error: 'Could not archive release' });
+  }
+});
+
+app.post('/api/admin/releases/:version/stable', requireAdmin, async (req, res) => {
+  try {
+    const release = await releaseStore.getRelease(pool, req.params.version);
+    if (!release) return res.status(404).json({ error: 'Release not found' });
+
+    const updated = await releaseStore.markStable(pool, release.version);
+    await releaseStore.logAudit(pool, 'release_marked_stable', {
+      version: release.version,
+      detail: `Marked stable: ${release.title}`,
+    });
+    return res.json(updated);
+  } catch (err) {
+    console.error('POST /api/admin/releases/:version/stable failed:', err.message);
+    return res.status(500).json({ error: 'Could not mark release stable' });
+  }
+});
+
+app.post('/api/admin/flags/:key', requireAdmin, async (req, res) => {
+  const enabled = req.body?.enabled === true || req.body?.enabled === 'true';
+  try {
+    const flag = await releaseStore.setFlag(pool, req.params.key, enabled);
+    if (!flag) return res.status(404).json({ error: 'Feature flag not found' });
+
+    await releaseStore.logAudit(pool, enabled ? 'flag_enabled' : 'flag_disabled', {
+      version: versionConfig.version,
+      detail: `Feature flag: ${flag.key}`,
+    });
+    return res.json(flag);
+  } catch (err) {
+    console.error('POST /api/admin/flags/:key failed:', err.message);
+    return res.status(500).json({ error: 'Could not update feature flag' });
+  }
+});
+
+// Rollback planner: records intent and returns recovery instructions.
+// It never changes source code, deployed builds, or database rows.
+app.post('/api/admin/rollback', requireAdmin, async (req, res) => {
+  const targetVersion = normalizeVersion(req.body?.targetVersion);
+  if (!targetVersion) {
+    return res.status(400).json({ error: 'Select a valid target version.' });
+  }
+
+  try {
+    const target = await releaseStore.getRelease(pool, targetVersion);
+    if (!target) return res.status(404).json({ error: 'Rollback target not found' });
+    if (!target.stable) {
+      return res.status(400).json({ error: 'Only a release marked stable can be a rollback target.' });
+    }
+    if (target.version === versionConfig.version) {
+      return res.status(400).json({ error: 'The selected version is already deployed.' });
+    }
+
+    const plan = releaseStore.buildRollbackPlan({
+      currentVersion: versionConfig.version,
+      targetRelease: target,
+      reason: req.body?.reason,
+    });
+
+    await releaseStore.logAudit(pool, 'rollback_planned', {
+      version: versionConfig.version,
+      targetVersion: target.version,
+      detail: `${plan.gitTag}: ${plan.reason || 'no reason provided'}`,
+    });
+
+    return res.status(201).json(plan);
+  } catch (err) {
+    console.error('POST /api/admin/rollback failed:', err.message);
+    return res.status(500).json({ error: 'Could not record rollback plan' });
+  }
+});
+
+app.get('/api/admin/audit', requireAdmin, async (req, res) => {
+  try {
+    res.json(await releaseStore.listAudit(pool));
+  } catch (err) {
+    console.error('GET /api/admin/audit failed:', err.message);
+    res.status(500).json({ error: 'Could not load activity log' });
   }
 });
 
@@ -261,17 +465,32 @@ async function start() {
       );
     }
 
-    console.log('Connected to PostgreSQL; table "tasks" is ready.');
+    // Additive release tables plus idempotent seed data. Existing tasks and
+    // administrator changes are never overwritten.
+    await releaseStore.initialize(pool, versionConfig);
+
+    console.log(
+      `Connected to PostgreSQL; tasks and release data are ready (v${versionConfig.version}).`
+    );
 
     // PORT is the port Render tells us to use. Locally it is 3000.
-    app.listen(PORT, '0.0.0.0', () => {
-      console.log(`Task Tracker server listening on 0.0.0.0:${PORT}`);
+    return new Promise((resolve, reject) => {
+      const server = app.listen(PORT, '0.0.0.0', () => {
+        console.log(`Task Tracker server listening on 0.0.0.0:${PORT}`);
+        resolve(server);
+      });
+      server.on('error', reject);
     });
   } catch (err) {
     // A wrong DATABASE_URL or disabled SSL lands here.
     console.error('Could not connect to PostgreSQL:', err.message);
-    process.exit(1);
+    if (require.main === module) process.exit(1);
+    throw err;
   }
 }
 
-start();
+if (require.main === module) {
+  start();
+}
+
+module.exports = { app, start, versionConfig };

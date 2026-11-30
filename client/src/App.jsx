@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
+import ReleasesPanel from './ReleasesPanel.jsx';
 
 const API_BASE = '/api/tasks';
+const API_VERSION = '/api/version';
+const API_RELEASES = '/api/releases';
+const API_FLAGS = '/api/feature-flags';
+const API_ADMIN = '/api/admin';
+const ADMIN_TOKEN_KEY = 'task-tracker.admin-token';
 
 const ICONS = {
   dashboard: (
@@ -101,6 +107,25 @@ const ICONS = {
       <path d="M5 5h14l2 7v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6z" />
     </>
   ),
+  tag: (
+    <>
+      <path d="M20.6 13.6 13.6 20.6a2 2 0 0 1-2.8 0L3 12.8V3h9.8l7.8 7.8a2 2 0 0 1 0 2.8Z" />
+      <circle cx="7.5" cy="7.5" r="1.2" />
+    </>
+  ),
+  rocket: (
+    <>
+      <path d="M14 4c3 0 6-1 6-1s-1 3-1 6l-7 7-4-4Z" />
+      <path d="M8 12 5 15l4 4 3-3" />
+      <circle cx="15" cy="9" r="1.5" />
+    </>
+  ),
+  shield: (
+    <>
+      <path d="M12 3 4 6v5c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10V6Z" />
+      <polyline points="9 12 11 14 15 10" />
+    </>
+  ),
 };
 
 function Icon({ name, size = 18, className = '' }) {
@@ -127,6 +152,7 @@ const NAV_ITEMS = [
   { id: 'all', label: 'My Tasks', icon: 'tasks' },
   { id: 'pending', label: 'Pending Tasks', icon: 'pending' },
   { id: 'completed', label: 'Completed Tasks', icon: 'completed' },
+  { id: 'releases', label: 'Releases', icon: 'tag' },
   { id: 'about', label: 'About', icon: 'about' },
 ];
 
@@ -135,6 +161,7 @@ const PAGE_TITLES = {
   all: 'My Tasks',
   pending: 'Pending Tasks',
   completed: 'Completed Tasks',
+  releases: 'Releases',
   about: 'About',
 };
 
@@ -331,7 +358,14 @@ function TaskColumn({ title, icon, tasks, isCompleted, loading, hasSearch, busyI
   );
 }
 
-function AboutPanel() {
+function AboutPanel({ versionInfo, currentRelease, formatDate }) {
+  const version = versionInfo?.version ? `v${versionInfo.version}` : 'v…';
+  const releaseDate = currentRelease?.releaseDate
+    ? formatDate(currentRelease.releaseDate)
+    : versionInfo?.releaseDate
+      ? formatDate(versionInfo.releaseDate)
+      : '—';
+
   return (
     <section className="about-grid" aria-label="About Task Tracker">
       <article className="about-card">
@@ -346,14 +380,14 @@ function AboutPanel() {
       </article>
       <article className="about-card">
         <span className="about-icon success">
-          <Icon name="completed" size={22} />
+          <Icon name="tag" size={22} />
         </span>
-        <h2 className="about-title">Version 2.0</h2>
+        <h2 className="about-title">{version}</h2>
         <ul className="about-list">
-          <li>Add, view, and delete tasks</li>
-          <li>Mark tasks as done or undo them</li>
-          <li>Search and filter from live database records</li>
-          <li>Dashboard statistics update automatically</li>
+          <li>Current release: {currentRelease?.version ? `v${currentRelease.version}` : version}</li>
+          <li>Released: {releaseDate}</li>
+          <li>Last stable: v{versionInfo?.lastStableVersion || '—'}</li>
+          <li>Status: {currentRelease?.status || versionInfo?.status || '—'}</li>
         </ul>
       </article>
       <article className="about-card">
@@ -384,6 +418,17 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState(null);
+  const [versionInfo, setVersionInfo] = useState(null);
+  const [releaseData, setReleaseData] = useState(null);
+  const [flags, setFlags] = useState({});
+  const [adminToken, setAdminToken] = useState(() => {
+    try {
+      return window.sessionStorage.getItem(ADMIN_TOKEN_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [adminUnlocked, setAdminUnlocked] = useState(false);
 
   const currentDate = useMemo(
     () =>
@@ -415,6 +460,114 @@ export default function App() {
   useEffect(() => {
     loadTasks();
   }, []);
+
+  async function loadVersionAndFlags() {
+    try {
+      const [version, featureFlags] = await Promise.all([
+        apiRequest(API_VERSION),
+        apiRequest(API_FLAGS),
+      ]);
+      setVersionInfo(version);
+      setFlags(featureFlags || {});
+    } catch (err) {
+      showNotice('error', err.message);
+    }
+  }
+
+  useEffect(() => {
+    loadVersionAndFlags();
+  }, []);
+
+  async function adminApiRequest(path, options = {}, token = adminToken) {
+    return apiRequest(`${API_ADMIN}${path}`, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Token': token,
+        ...(options.headers || {}),
+      },
+    });
+  }
+
+  async function loadReleases() {
+    try {
+      const publicData = await apiRequest(API_RELEASES);
+      let audit = [];
+
+      if (versionInfo?.adminAvailable && adminToken) {
+        try {
+          audit = await adminApiRequest('/audit', {}, adminToken);
+        } catch {
+          window.sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+          setAdminToken('');
+          setAdminUnlocked(false);
+        }
+      }
+
+      setReleaseData({ ...publicData, audit });
+    } catch (err) {
+      showNotice('error', err.message);
+    }
+  }
+
+  useEffect(() => {
+    if (!versionInfo || !versionInfo.adminAvailable || !adminToken) return;
+
+    adminApiRequest('/audit', {}, adminToken)
+      .then(() => setAdminUnlocked(true))
+      .catch(() => {
+        window.sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+        setAdminToken('');
+        setAdminUnlocked(false);
+      });
+  }, [versionInfo, adminToken]);
+
+  useEffect(() => {
+    if (versionInfo) {
+      loadReleases();
+    }
+  }, [versionInfo]);
+
+  useEffect(() => {
+    if (activeNav === 'releases' || adminUnlocked) {
+      loadReleases();
+    }
+  }, [activeNav, adminUnlocked]);
+
+  async function handleUnlock(token) {
+    if (!versionInfo?.adminAvailable) return false;
+
+    try {
+      await adminApiRequest('/audit', {}, token);
+      window.sessionStorage.setItem(ADMIN_TOKEN_KEY, token);
+      setAdminToken(token);
+      setAdminUnlocked(true);
+      showNotice('success', 'Administrator controls unlocked.');
+      return true;
+    } catch {
+      showNotice('error', 'Administrator token was not accepted.');
+      return false;
+    }
+  }
+
+  function handleLock() {
+    window.sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+    setAdminToken('');
+    setAdminUnlocked(false);
+    showNotice('success', 'Administrator controls locked.');
+  }
+
+  async function handleAdminAction(path, options, message) {
+    try {
+      const result = await adminApiRequest(path, options);
+      await loadReleases();
+      showNotice('success', message);
+      return result;
+    } catch (err) {
+      showNotice('error', err.message);
+      return null;
+    }
+  }
 
   useEffect(() => {
     if (!notice) return undefined;
@@ -555,7 +708,8 @@ export default function App() {
 
         <div className="sidebar-footer">
           <span className="footer-badge">Group 6</span>
-          <span>Lesson 4 · v2.0</span>
+          <span>Current version · v{versionInfo?.version || '…'}</span>
+          <span>Last stable · v{versionInfo?.lastStableVersion || '…'}</span>
         </div>
       </aside>
 
@@ -582,18 +736,44 @@ export default function App() {
                 <Icon name="user" size={18} />
               </span>
               <span className="profile-copy">
-                <strong className="profile-name">Student Account</strong>
-                <span className="profile-role">Student</span>
+                <strong className="profile-name">{adminUnlocked ? 'Administrator' : 'Student Account'}</strong>
+                <span className="profile-role">{adminUnlocked ? 'Admin controls active' : 'Student'}</span>
               </span>
             </div>
           </div>
         </header>
 
         <main className="content">
-          {activeNav === 'about' ? (
-            <AboutPanel />
+          {activeNav === 'releases' ? (
+            <ReleasesPanel
+              versionInfo={versionInfo}
+              data={releaseData}
+              flags={flags}
+              adminToken={adminToken}
+              adminUnlocked={adminUnlocked}
+              onUnlock={handleUnlock}
+              onLock={handleLock}
+              onAdminAction={handleAdminAction}
+              formatDate={formatDate}
+            />
+          ) : activeNav === 'about' ? (
+            <AboutPanel
+              versionInfo={versionInfo}
+              currentRelease={releaseData?.currentRelease}
+              formatDate={formatDate}
+            />
           ) : (
             <>
+              {activeNav === 'dashboard' && flags.versionBanner && (
+                <div className="version-banner" role="status">
+                  <Icon name="rocket" size={18} />
+                  <span>
+                    <strong>What&apos;s new in v{versionInfo?.version || '…'}:</strong>{' '}
+                    {versionInfo?.description || 'Version and release management is now available.'}
+                  </span>
+                </div>
+              )}
+
               <section className="page-heading">
                 <div className="page-heading-copy">
                   <h2 className="page-title">{heading.title}</h2>
